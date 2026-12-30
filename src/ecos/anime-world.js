@@ -245,6 +245,15 @@ function createOutlineShell(geo, mat, scale = 1.028) {
   return m;
 }
 
+function mountainRadialScale(t, ang, seed = 1) {
+  const u = Math.max(0, Math.min(1, (t - 0.02) / 0.26));
+  const upperBlend = u * u * (3 - 2 * u);
+  const swell = 1.0 + Math.sin(t * Math.PI) * 0.11 * upperBlend;
+  const ridgeAmp = (Math.sin(ang * 3 + seed) * 0.055 + Math.cos(ang * 5 - seed * 1.7) * 0.032) * upperBlend;
+  const baseMicro = (Math.sin(ang * 3 + seed) * 0.012 + Math.cos(ang * 5 - seed * 1.7) * 0.008) * (1 - upperBlend);
+  return Math.min(t < 0.25 ? 1.02 : 1.18, swell * (1 + ridgeAmp + baseMicro));
+}
+
 // Geometria de montanha arredondada estilo Dragon Ball Z (base justa ao colisor elíptico + topo plano verde!)
 function makeRoundedMountainGeometry(radius, height, plateau = 0.25, seed = 1) {
   const geo = new THREE.CylinderGeometry(radius * plateau, radius, height, 24, 7, false);
@@ -258,10 +267,7 @@ function makeRoundedMountainGeometry(radius, height, plateau = 0.25, seed = 1) {
     // Suaviza saliências perto do nível do jogador (t < 0.25) para a rocha casar no centímetro com a colisão!
     const u = Math.max(0, Math.min(1, (t - 0.02) / 0.26));
     const upperBlend = u * u * (3 - 2 * u);
-    const swell = 1.0 + Math.sin(t * Math.PI) * 0.11 * upperBlend;
-    const ridgeAmp = (Math.sin(ang * 3 + seed) * 0.055 + Math.cos(ang * 5 - seed * 1.7) * 0.032) * upperBlend;
-    const baseMicro = (Math.sin(ang * 3 + seed) * 0.012 + Math.cos(ang * 5 - seed * 1.7) * 0.008) * (1 - upperBlend);
-    const radial = Math.min(t < 0.25 ? 1.02 : 1.18, swell * (1 + ridgeAmp + baseMicro));
+    const radial = mountainRadialScale(t, ang, seed);
     pos.setX(i, x * radial);
     pos.setZ(i, z * radial);
     // Topo nivelado exatamente em y = height/2 para a camada verde sempre aparecer cobrindo toda a crista!
@@ -490,6 +496,7 @@ export function createAnimeWorld(scene, world = null) {
   const waterfallMat = new THREE.ShaderMaterial({
     uniforms: wfUniforms,
     transparent: true,
+    depthWrite: false,
     side: THREE.DoubleSide,
     vertexShader: `
       varying vec2 vUv;
@@ -505,20 +512,26 @@ export function createAnimeWorld(scene, world = null) {
       uniform float uNight;
       varying vec2 vUv;
       void main() {
-        float streak1 = sin(vUv.x * 26.0 + sin(vUv.y * 8.0 - uTime * 5.0)) * 0.5 + 0.5;
-        float flow = sin((vUv.y * 14.0) + uTime * 7.5 + streak1 * 2.2) * 0.5 + 0.5;
-        float foamEdge = smoothstep(0.18, 0.0, vUv.y) + smoothstep(0.86, 1.0, vUv.y) * 0.7;
-        vec3 col = mix(uDeep, uShallow, flow * 0.65 + streak1 * 0.25);
-        col = mix(col, vec3(0.95, 1.0, 1.0), clamp(foamEdge + smoothstep(0.68, 0.92, flow * streak1), 0.0, 1.0));
+        float sideFade = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+        float streak1 = sin(vUv.x * 28.0 + sin(vUv.y * 10.0 - uTime * 5.2)) * 0.5 + 0.5;
+        float streak2 = sin(vUv.x * 16.0 - cos(vUv.y * 7.0 - uTime * 3.8)) * 0.5 + 0.5;
+        float flow = sin((vUv.y * 18.0) + uTime * 8.2 + streak1 * 2.0) * 0.5 + 0.5;
+        float foamTop = smoothstep(0.84, 0.98, vUv.y);
+        float foamBot = smoothstep(0.16, 0.0, vUv.y);
+        vec3 col = mix(uDeep, uShallow, clamp(flow * 0.52 + streak1 * 0.34 + streak2 * 0.2, 0.0, 1.0));
+        float crest = smoothstep(0.66, 0.92, flow * streak1) * 0.85;
+        col = mix(col, vec3(0.95, 1.0, 1.0), clamp(foamTop * 0.85 + foamBot * 0.92 + crest, 0.0, 1.0));
         col = mix(col, col * vec3(0.55, 0.66, 0.92), uNight * 0.68);
-        gl_FragColor = vec4(col, 0.88);
+        float alpha = sideFade * mix(0.84, 0.96, max(foamBot, foamTop));
+        gl_FragColor = vec4(col, alpha);
       }
     `
   });
 
   const wfGroup = new THREE.Group();
   wfGroup.position.set(ANIME_WATERFALL.x, 0, ANIME_WATERFALL.z);
-  const wfCliffGeo = makeRoundedMountainGeometry(ANIME_WATERFALL.radius, ANIME_WATERFALL.height, ANIME_WATERFALL.plateau, 2.3);
+  const wfSeed = 2.3;
+  const wfCliffGeo = makeRoundedMountainGeometry(ANIME_WATERFALL.radius, ANIME_WATERFALL.height, ANIME_WATERFALL.plateau, wfSeed);
   const wfCliff = new THREE.Mesh(wfCliffGeo, cliffMat);
   wfCliff.position.set(0, 0, -12);
   wfCliff.receiveShadow = true;
@@ -530,18 +543,90 @@ export function createAnimeWorld(scene, world = null) {
   wfCap.position.set(0, ANIME_WATERFALL.height - 0.8, -12);
   wfCap.scale.set(wfCapR, ANIME_WATERFALL.height * 0.14, wfCapR);
   wfGroup.add(wfCap);
-  const wfSheet = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 40.5, 1, 8), waterfallMat);
-  wfSheet.position.set(0, 20.1, 3.6);
-  wfSheet.rotation.x = -0.14;
+
+  // Queda d'água curva que acompanha o lado DE FORA do perfil exato da falésia (nunca entra na pedra!)
+  function makeWaterfallChuteGeometry(radius, height, plateau, seed, width = 9.6, zOffset = -12) {
+    const cols = 12;
+    const rows = 20;
+    const pos = [];
+    const uvs = [];
+    const idx = [];
+    for (let r = 0; r <= rows; r++) {
+      const v = r / rows; // 0 = base na lagoa, 1 = lábio superior da falésia
+      let y, outExtra, lipPull;
+      if (v <= 0.88) {
+        const t = v / 0.88;
+        y = 0.08 + t * (height - 0.18);
+        // Arco natural de água caindo sempre por fora da falésia e da borda verde superior
+        outExtra = 2.6 + Math.sin(t * Math.PI) * 1.15 + t * 1.2;
+        lipPull = 0;
+      } else {
+        // Crista superior contornando por cima da grama verde no topo da falésia
+        const lt = (v - 0.88) / 0.12;
+        y = height - 0.1 + Math.sin(lt * Math.PI * 0.5) * 1.85;
+        outExtra = 3.8 * (1 - lt) - lt * 1.4;
+        lipPull = lt;
+      }
+      const tCliff = Math.max(0, Math.min(1, y / height));
+      const baseR = radius * (1 - tCliff + plateau * tCliff);
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const x = (u - 0.5) * width * (1 - lipPull * 0.12 + (1 - Math.min(1, v / 0.9)) * 0.22);
+        // Ângulo real no plano XZ da falésia (x, z > 0)
+        const zApprox = Math.sqrt(Math.max(1, baseR * baseR - x * x));
+        const ang = Math.atan2(zApprox, x);
+        const surfR = baseR * mountainRadialScale(tCliff, ang, seed);
+        const surfZ = Math.sqrt(Math.max(0, surfR * surfR - x * x));
+        const z = zOffset + surfZ + outExtra;
+        pos.push(x, y, z);
+        uvs.push(u, v);
+      }
+    }
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const a = r * stride + c;
+        idx.push(a, a + 1, a + stride, a + 1, a + stride + 1, a + stride);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const wfSheet = new THREE.Mesh(
+    makeWaterfallChuteGeometry(ANIME_WATERFALL.radius, ANIME_WATERFALL.height, ANIME_WATERFALL.plateau, wfSeed, 9.8, -12),
+    waterfallMat
+  );
+  wfSheet.renderOrder = 2;
   wfGroup.add(wfSheet);
 
-  // Espuma/névoa pulsante na base da cachoeira
-  const mistMat = new THREE.MeshBasicMaterial({ color: 0xd9f2fa, transparent: true, opacity: 0.65, depthWrite: false });
+  // Anel de espuma plano na superfície da lagoa exatamente onde a cachoeira deságua
+  const splashGeo = new THREE.CircleGeometry(7.6, 24);
+  splashGeo.rotateX(-Math.PI / 2);
+  const splashMat = new THREE.MeshBasicMaterial({
+    color: 0xe6fbff,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false
+  });
+  const splashRing = new THREE.Mesh(splashGeo, splashMat);
+  splashRing.position.set(0, 0.16, 12.2);
+  splashRing.scale.set(1.2, 1, 0.65);
+  splashRing.renderOrder = 2;
+  wfGroup.add(splashRing);
+
+  // Espuma/névoa translúcida e suave na base da cachoeira
+  const mistMat = new THREE.MeshBasicMaterial({ color: 0xe8f9ff, transparent: true, opacity: 0.34, depthWrite: false });
   const mistPuffs = [];
   for (let i = 0; i < 6; i++) {
-    const mp = new THREE.Mesh(new THREE.SphereGeometry(2.6 + (i % 2) * 1.1, 10, 8), mistMat);
-    mp.position.set(-4.2 + i * 1.65, 1.1 + (i % 2) * 0.6, 8.2 + Math.sin(i * 1.4) * 1.2);
-    mp.scale.set(1.3, 0.65, 1.0);
+    const mp = new THREE.Mesh(new THREE.SphereGeometry(1.75 + (i % 2) * 0.65, 10, 8), mistMat);
+    mp.position.set(-4.6 + i * 1.85, 0.85 + (i % 2) * 0.55, 12.4 + Math.sin(i * 1.4) * 1.0);
+    mp.scale.set(1.35, 0.58, 0.9);
+    mp.renderOrder = 3;
     wfGroup.add(mp);
     mistPuffs.push({ mesh: mp, baseY: mp.position.y, phase: i * 1.1 });
   }
@@ -1069,7 +1154,8 @@ export function createAnimeWorld(scene, world = null) {
 
     // Janelas/lanternas brilham mais forte à noite
     windowGlowMat.color.setHex(nightFactor > 0.35 ? 0xf2cb72 : 0xdcebf7);
-    mistMat.opacity = 0.65 * (1 - nightFactor * 0.45);
+    mistMat.opacity = 0.34 * (1 - nightFactor * 0.45);
+    splashMat.opacity = 0.56 * (1 - nightFactor * 0.35);
     moteMat.opacity = 0.48 * (1 - nightFactor * 0.55);
   }
 
@@ -1098,10 +1184,12 @@ export function createAnimeWorld(scene, world = null) {
     wfUniforms.uTime.value = clock;
     grassUniforms.uTime.value = clock;
     for (const mp of mistPuffs) {
-      mp.mesh.position.y = mp.baseY + Math.sin(clock * 2.1 + mp.phase) * 0.38;
+      mp.mesh.position.y = mp.baseY + Math.sin(clock * 2.1 + mp.phase) * 0.3;
       const s = 1 + Math.sin(clock * 1.8 + mp.phase) * 0.14;
-      mp.mesh.scale.set(1.3 * s, 0.65 * s, s);
+      mp.mesh.scale.set(1.35 * s, 0.58 * s, 0.9 * s);
     }
+    const spPulse = 1 + Math.sin(clock * 2.6) * 0.06;
+    splashRing.scale.set(1.2 * spPulse, 1, 0.65 * spPulse);
     for (let i = 0; i < MOTES_COUNT; i++) {
       const ph = moteSeeds[i * 2];
       const sp = moteSeeds[i * 2 + 1];

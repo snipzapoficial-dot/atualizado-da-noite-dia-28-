@@ -1,3 +1,4 @@
+import './ecos.css';
 import { createEngine } from '../engine/scene.js';
 import { createPlayer } from './avatar.js';
 import { getBrowserStorage } from '../ui/settings.js';
