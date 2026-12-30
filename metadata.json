@@ -1,0 +1,6 @@
+{
+  "name": "Ecos da Lâmina",
+  "description": "RPG de ação e exploração em 3D na Planície de Aurora e em Véspera, com combate dinâmico de espada e magia, ciclo dia/noite, missões, mapa ilustrado e chefe em duas fases.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
