@@ -242,7 +242,7 @@ export function createPlayer(scene, options = {}) {
   let bowAimBlend = 0;
   let bowHandMounted = false;
   const bowRestQuat = new THREE.Quaternion();
-  let custom = null, mixer = null, action = null, idle = null, walk = null, run = null, requestId = 0;
+  let custom = null, mixer = null, action = null, idle = null, walk = null, jog = null, run = null, requestId = 0;
   let customBaseY = 0, swimLift = 0, rig = null, ninjaArmBlend = 0;
   let clock = 0, blend = 0, cycle = 0;
   // Papéis dos clipes de uma biblioteca externa (UAL): um-shots e locomoção.
@@ -311,7 +311,8 @@ export function createPlayer(scene, options = {}) {
     idle = pick(/^Idle_Loop$/i, /^Idle/i, /idle|stand|rest/i);
     walk = pick(/^Walk_Loop$/i, /^Walk(?!_)/i, /walk/i)
       || (animations.length === 1 ? animations[0] : null);
-    run = pick(/^Sprint_Loop$/i, /^Jog_Fwd_Loop$/i, /sprint|jog|run/i) || walk;
+    jog = pick(/^Jog_Fwd_Loop$/i, /^Jog/i) || null;
+    run = pick(/^Sprint_Loop$/i, /^Jog_Fwd_Loop$/i, /sprint|jog|run/i) || jog || walk;
     lib = {
       swimForward: pick(/^Swim_Fwd_Loop$/i),
       swimIdle: pick(/^Swim_Idle_Loop$/i),
@@ -411,7 +412,7 @@ export function createPlayer(scene, options = {}) {
       fallback.visible = false;
       if (fantasy) customMount.visible = weaponType === 'sword';
       avatar.add(custom);
-      mixer = null; action = null; idle = null; walk = null; run = null;
+      mixer = null; action = null; idle = null; walk = null; jog = null; run = null;
       lib = null; os = null; prevAttack = null;
 
       if (animations.length) setupAnimations(root, animations);
@@ -536,6 +537,13 @@ export function createPlayer(scene, options = {}) {
     _curDir.normalize();
     avatar.getWorldQuaternion(_qModel);
     _tgtDir.set(lx, ly, lz).normalize().applyQuaternion(_qModel);
+    if (_curDir.dot(_tgtDir) < -0.98) {
+      // Evita giro instável de 180° quando o braço aponta na direção oposta.
+      _tgtDir.x += _curDir.z * 0.12;
+      _tgtDir.z -= _curDir.x * 0.12;
+      _tgtDir.y -= 0.12;
+      _tgtDir.normalize();
+    }
     _qDelta.setFromUnitVectors(_curDir, _tgtDir);
     _qAxis.copy(_qIdent).slerp(_qDelta, Math.min(1, amount));
     if (bone.parent) bone.parent.getWorldQuaternion(_qParent); else _qParent.identity();
@@ -585,17 +593,20 @@ export function createPlayer(scene, options = {}) {
     bone.quaternion.premultiply(_qOff);
   }
 
+  const _ikS = new THREE.Vector3(), _ikE = new THREE.Vector3(), _ikH = new THREE.Vector3();
+  const _ikD = new THREE.Vector3(), _ikHat = new THREE.Vector3(), _ikPole = new THREE.Vector3(), _ikU = new THREE.Vector3();
+  const _ikTargetE = new THREE.Vector3();
   function poseBowArms(amount, draw, aimPitch = 0) {
     if (!custom || !rig || amount <= 0.001) return;
     const d = Math.max(0, Math.min(1, draw));
     const p = Math.max(-0.55, Math.min(0.45, aimPitch));
     const py = Math.sin(p);
     const pz = -Math.cos(p);
-    // 0. Leve giro de tronco de arqueiro (ombro esquerdo à frente, direito recuado).
-    twistBoneY(rig.spine1 || rig.spine, -0.34 * amount);
-    // 1. Braço esquerdo estendido para a frente (-Z), longe do capuz para boa visibilidade.
-    aimBone(rig.upperArmL, rig.lowerArmL, 0.02, 0.06 + py, pz, amount);
-    aimBone(rig.lowerArmL, rig.handL, 0.0, 0.04 + py, pz, amount);
+    // 0. Giro lateral de arqueiro (ombro esquerdo aponta para o alvo, direito recua).
+    twistBoneY(rig.spine1 || rig.spine, -0.46 * amount);
+    // 1. Braço esquerdo estendido para a frente e levemente ao centro (linha de tiro natural).
+    aimBone(rig.upperArmL, rig.lowerArmL, 0.12, 0.06 + py, pz, amount);
+    aimBone(rig.lowerArmL, rig.handL, 0.06, 0.05 + py, pz, amount);
     // 2. Alinha o arco verticalmente na linha de tiro (incluindo inclinação cima/baixo).
     if (bowHandMounted && customBowMount.parent && amount > 0.01) {
       avatar.updateMatrixWorld(true);
@@ -606,18 +617,38 @@ export function createPlayer(scene, options = {}) {
       _qOff.copy(_qParent).invert().multiply(_qModel);
       customBowMount.quaternion.copy(bowRestQuat).slerp(_qOff, Math.min(1, amount));
     }
-    // 3. Cotovelo direito aberto e recuado na altura do ombro (puxando para trás do rosto).
-    const elbowX = 0.62 + d * 0.24;
-    const elbowY = 0.06 + d * 0.08 + py * 0.35;
-    const elbowZ = -0.35 + d * 0.68;
-    aimBone(rig.upperArmR, rig.lowerArmR, elbowX, elbowY, elbowZ, amount);
-    // 4. Antebraço direito aponta diretamente para a corda (ou levemente ao lado do rosto após soltar).
-    if (bow?.getStringMidWorld && d > 0.02) {
+    // 3. IK exato de 2 ossos para o braço direito: a mão fica presa à corda e o cotovelo puxa para trás!
+    if (rig.upperArmR && rig.lowerArmR && rig.handR && bow?.getStringMidWorld) {
       avatar.updateMatrixWorld(true);
+      rig.upperArmR.getWorldPosition(_ikS);
+      rig.lowerArmR.getWorldPosition(_ikE);
+      rig.handR.getWorldPosition(_ikH);
+      const l1 = Math.max(0.08, _ikE.distanceTo(_ikS));
+      const l2 = Math.max(0.08, _ikH.distanceTo(_ikE));
       bow.getStringMidWorld(_stringWorld);
+
+      // Puxa suavemente a corda para perto do queixo direito conforme d cresce.
+      _ikD.subVectors(_stringWorld, _ikS);
+      const rawDist = _ikD.length();
+      const maxReach = Math.max(0.1, l1 + l2 - 0.008);
+      const dist = Math.max(0.08, Math.min(maxReach, rawDist));
+      if (rawDist > 1e-4) _ikHat.copy(_ikD).divideScalar(rawDist);
+      else _ikHat.set(0, 0, -1);
+
+      // Pole vector aponta cotovelo para fora (direita), na altura do ombro e BEM para trás ao puxar.
+      avatar.getWorldQuaternion(_qModel);
+      _ikPole.set(0.72 - d * 0.22, 0.16 + d * 0.1, 0.35 + d * 0.65).normalize().applyQuaternion(_qModel);
+      const dot = _ikPole.dot(_ikHat);
+      _ikU.copy(_ikPole).addScaledVector(_ikHat, -dot);
+      if (_ikU.lengthSq() < 1e-5) _ikU.set(1, 0, 0).applyQuaternion(_qModel);
+      _ikU.normalize();
+
+      const cosA = THREE.MathUtils.clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1);
+      const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+      _ikTargetE.copy(_ikS).addScaledVector(_ikHat, l1 * cosA).addScaledVector(_ikU, l1 * sinA);
+
+      aimBoneToWorld(rig.upperArmR, rig.lowerArmR, _ikTargetE, amount);
       aimBoneToWorld(rig.lowerArmR, rig.handR, _stringWorld, amount);
-    } else {
-      aimBone(rig.lowerArmR, rig.handR, -0.58, 0.14 + py * 0.3, -0.78, amount);
     }
   }
 
@@ -708,12 +739,16 @@ export function createPlayer(scene, options = {}) {
   }
 
   let lastBaseClip = null;
-  let lastMoveMeta = { intensity: 1, swimming: false, swimClip: null, airborne: false };
+  let lastMoveMeta = { intensity: 1, speed: 0, swimming: false, swimClip: null, airborne: false };
 
   function pickBaseClip(moving, intensity, state, swimClip) {
     if (state?.swimming) return swimClip || idle;
     if (state?.airborne && lib?.jumpLoop) return lib.jumpLoop;
-    return moving ? (intensity > .75 && run ? run : walk) : idle;
+    if (!moving) return idle;
+    const spd = Number.isFinite(state?.speed) ? state.speed : intensity * 8.4;
+    if (spd >= 7.0 && run) return run;
+    if (spd >= 2.8 && jog) return jog;
+    return walk || jog || run || idle;
   }
 
   function transitionToBase(fadeDur = 0.14, prevAct = null) {
@@ -726,15 +761,29 @@ export function createPlayer(scene, options = {}) {
     const next = mixer.clipAction(clip);
     next.enabled = true;
     next.paused = false;
-    const speedScale = Math.max(.6, Math.min(1.45, lastMoveMeta.intensity * 1.32));
-    next.timeScale = clip === run ? speedScale * 0.95 : clip === walk ? Math.max(.75, speedScale * 1.1) : 1;
+    const spd = Number.isFinite(lastMoveMeta.speed) && lastMoveMeta.speed > 0
+      ? lastMoveMeta.speed
+      : lastMoveMeta.intensity * 8.4;
+    if (clip === run && clip !== walk && clip !== jog) {
+      // Sprint_Loop (0.667s): natural ~6.4 m/s
+      next.timeScale = Math.max(1.0, Math.min(2.05, spd / 6.4));
+    } else if (clip === jog && clip !== walk) {
+      // Jog_Fwd_Loop (0.933s): natural ~3.9 m/s (brisk, grounded steps at walk speed!)
+      next.timeScale = Math.max(0.95, Math.min(2.15, spd / 3.9));
+    } else if (clip === walk) {
+      // Walk_Loop (1.333s): natural ~1.9 m/s (never slow-motion sliding!)
+      next.timeScale = Math.max(1.0, Math.min(2.4, spd / 1.9));
+    } else {
+      next.timeScale = 1;
+    }
     if (prevAct && prevAct !== next) {
       next.reset().setEffectiveWeight(1).play();
       // Mesma duração exata de fadeOut e fadeIn: a soma dos pesos fica sempre 1.0 (sem T-pose).
       next.crossFadeFrom(prevAct, fadeDur, false);
     } else if (next !== action) {
       const old = action;
-      next.reset().setEffectiveWeight(1).play();
+      if (!next.isRunning()) next.reset();
+      next.setEffectiveWeight(1).play();
       if (old && old !== next) next.crossFadeFrom(old, fadeDur, false);
       else next.fadeIn(fadeDur);
     } else if (!next.isRunning()) {
@@ -816,7 +865,13 @@ export function createPlayer(scene, options = {}) {
     if (custom) {
       const swimClip = swimming && (moving ? lib?.swimForward || lib?.swimIdle : lib?.swimIdle || lib?.swimForward);
       lastBaseClip = pickBaseClip(moving, intensity, state, swimClip);
-      lastMoveMeta = { intensity, swimming, swimClip, airborne: Boolean(state?.airborne) };
+      lastMoveMeta = {
+        intensity,
+        speed: Number.isFinite(state?.speed) ? state.speed : intensity * 8.4,
+        swimming,
+        swimClip,
+        airborne: Boolean(state?.airborne)
+      };
       if (swimClip && os && os.kind !== 'death') endOneShot(0.14);
       if (os) os.t += dt;
       // Rede de segurança: se o evento `finished` não chegar, o clipe não trava.
@@ -876,7 +931,7 @@ export function createPlayer(scene, options = {}) {
       return;
     }
     blend += ((moving ? 1 : 0) - blend) * Math.min(1, dt * 10);
-    if (moving) cycle += dt * Math.PI * 2 * (1.15 + intensity * .5);
+    if (moving) cycle += dt * Math.PI * 2 * (1.75 + intensity * .95);
     const swing = Math.sin(cycle);
     const bowAiming = weaponType === 'bow' && !swimming && !state?.dodging && (state?.bowAiming === true || bowDraw > 0.02);
     const targetBow = bowAiming ? 1 : 0;

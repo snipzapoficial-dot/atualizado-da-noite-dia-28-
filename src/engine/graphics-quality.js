@@ -1,8 +1,8 @@
 // Perfis de qualidade gráficos: apenas apresentação e custo de renderização.
 const PROFILES = Object.freeze({
   low: Object.freeze({label:'Leve',pixelRatio:.85,shadows:false,shadowSize:512,bloom:false,bloomStrength:0}),
-  balanced: Object.freeze({label:'Equilibrado',pixelRatio:1,shadows:true,shadowSize:1024,bloom:true,bloomStrength:.32}),
-  high: Object.freeze({label:'Alto',pixelRatio:1.5,shadows:true,shadowSize:2048,bloom:true,bloomStrength:.48})
+  balanced: Object.freeze({label:'Equilibrado',pixelRatio:1,shadows:true,shadowSize:1024,bloom:true,bloomStrength:.14}),
+  high: Object.freeze({label:'Alto',pixelRatio:1.5,shadows:true,shadowSize:2048,bloom:true,bloomStrength:.18})
 });
 
 export function resolveGraphicsProfile(name, deviceRatio = 1, maxTextureSize = 2048) {

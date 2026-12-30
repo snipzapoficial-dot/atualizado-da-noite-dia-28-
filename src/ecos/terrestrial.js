@@ -7,7 +7,6 @@ export const CHECKPOINT = { x: 0, z: 0 };
 export const ENEMY_SPAWNS = [];
 
 export function createTerrestrialWorld(scene) {
-  const core = createPlanicie(scene);
   const world = {
     half: Infinity,
     area: 'ground',
@@ -21,8 +20,10 @@ export function createTerrestrialWorld(scene) {
       blocked: () => false
     },
     groundCircles: [],
-    groundBoxes: []
+    groundBoxes: [],
+    groundEllipses: []
   };
+  const core = createPlanicie(scene, world);
 
   const bossCore = BOSS_SITE;
   const bossPedestalsPos = [
@@ -59,6 +60,7 @@ export function createTerrestrialWorld(scene) {
     restore() {},
     setNight(v) { core.setNight?.(v); },
     setTint(hex) { core.setTint?.(hex); },
+    setValley(valleyId) { return core.setValley?.(valleyId); },
     attachCombat() {},
     resetCivilization() {},
     setPerf(opts) { core.setPerf?.(opts); },

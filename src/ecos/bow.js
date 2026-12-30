@@ -97,12 +97,12 @@ export function createBowModel() {
   let curPullZ = 0.21;
   function setDraw(amount = 0, showArrow = false) {
     const d = Math.max(0, Math.min(1, amount));
-    curPullZ = 0.21 + d * 0.34;
+    curPullZ = 0.21 + d * 0.44;
     _pMid.set(0, 0, curPullZ);
     placeStrSegment(strTop, _pTop, _pMid);
     placeStrSegment(strBot, _pBot, _pMid);
     nocked.visible = showArrow;
-    nocked.position.set(0, 0, curPullZ - 0.42);
+    nocked.position.set(0, 0, curPullZ - 0.44);
     glowMat.emissiveIntensity = baseIntensity + d * 1.4;
   }
 

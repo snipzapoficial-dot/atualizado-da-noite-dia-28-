@@ -199,20 +199,29 @@ export function createEffects(scene, { reduced = false, heightAt = () => 0 } = {
     }, { mat });
   }
 
-  // Silhueta fantasma translúcida (afterimage) na esquiva e na esquiva perfeita.
-  const ghostGeo = new THREE.CapsuleGeometry(.28, .92, 4, 8);
-  function afterimage(x, y, z, yaw, color = 0x8ff6ff, dur = .26) {
+  // Silhueta fantasma translúcida (afterimage) na esquiva e na corrida turbo.
+  const ghostGeo = new THREE.CapsuleGeometry(.20, .74, 4, 8);
+  function afterimage(x, y, z, yaw, color = 0x8ff6ff, dur = .24) {
     if (reducedFx) return;
+    let activeGhosts = 0;
+    for (const it of items) {
+      if (!it.isGhost) continue;
+      activeGhosts++;
+      const dx = it.obj.position.x - x;
+      const dz = it.obj.position.z - z;
+      if (dx * dx + dz * dz < 0.14) return;
+    }
+    if (activeGhosts >= 3) return;
     const mat = new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity: .48, blending: THREE.AdditiveBlending, depthWrite: false
+      color, transparent: true, opacity: .24, blending: THREE.AdditiveBlending, depthWrite: false
     });
     const mesh = new THREE.Mesh(ghostGeo, mat);
-    mesh.position.set(x, y + heightAt(x, z) + .92, z);
+    mesh.position.set(x, y + heightAt(x, z) + .88, z);
     mesh.rotation.y = yaw;
     transient(mesh, dur, (k) => {
-      mat.opacity = .48 * (1 - k);
-      mesh.scale.set(1 - k * .2, 1 + k * .06, 1 - k * .2);
-    }, { mat });
+      mat.opacity = .24 * (1 - k) * (1 - k);
+      mesh.scale.set(1 - k * .25, 1 + k * .04, 1 - k * .25);
+    }, { mat, isGhost: true });
   }
 
   // Estouro estelar dourado do Aparar (Parry) com anel vertical + choque radial.

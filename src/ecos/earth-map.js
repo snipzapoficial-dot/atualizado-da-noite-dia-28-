@@ -1,77 +1,28 @@
+import { LAND_TILE, landTile, landTileAt } from './earth-layout.js';
 import {
-  BAY, BIOME_CITIES, BOSS_SITE, COAST_DOCK, EXTERIOR_RIVERS, INTERIOR_LOCATIONS,
-  LAND_TILE, LAVA_RUN, VESPERA, VOLCANO, WORLD_LANDMARKS,
-  biomeWeightsAt, earthHeight, isPrimaryRoad, lakeRadius,
-  landTile, landTileAt, settlementLots, tileRoadCurves
-} from './earth-layout.js';
-import {
-  BRIDGE, CITY_ROAD, DESERT_ROAD, FIELDS, FOREST_ROAD, GROUND_Y, HILL, RIVERSIDE_POINTS,
-  RIVER_POINTS, ROAD_POINTS, TRACK_POINTS, VALLEY_LAKE, VALLEY_ROAD, VILLAGE
-} from './terrain.js';
+  ANIME_ARCHES, ANIME_BIOME_MAP_COLORS, ANIME_BRIDGES, ANIME_GUILD, ANIME_HOUSES,
+  ANIME_MAP_PLACES, ANIME_MESAS, ANIME_OUTER_MOUNTAINS, ANIME_ROADS,
+  ANIME_WATERFALL, ANIME_WATER_POOLS, MESA_PLATEAUS
+} from './anime-layout.js';
 
 const INK = '#f4ead2';
-const WATER_DEEP = '#24586a';
-const WATER_MID = '#3c7a8d';
-const WATER_SHALLOW = '#62a4b0';
-const SAND_SHORE = '#b9a67c';
 const ROAD = '#e8c488';
 const ROAD_CASING = '#3a2d20';
-const TRAIL = '#afa284';
 const PLAYER = '#86f5ff';
 const WAYPOINT_COLOR = '#ffb84d';
 
-const places = [
-  { ...VILLAGE, name: 'Vila do Vale', type: 'town', icon: 'village', priority: 10 },
-  { x: -36, z: -28, name: 'Cidadela da Aurora', type: 'town', icon: 'castle', priority: 10 },
-  { ...VESPERA, name: 'Véspera', type: 'town', icon: 'castle', priority: 10 },
-  { ...BOSS_SITE, name: 'Santuário', type: 'site', icon: 'shrine', priority: 7 },
-  { x: 74, z: 202, name: 'Povoado do Sul', type: 'town', icon: 'village', priority: 8 },
-  { ...BRIDGE, name: 'Ponte do Rio de Vidro', type: 'site', icon: 'bridge', priority: 5 },
-  { x: 82, z: 4, name: 'Moinho', type: 'site', icon: 'windmill', priority: 6 },
-  { x: -70, z: 10, name: 'Bosque dos Sinos', type: 'site', icon: 'forest', priority: 6 },
-  { ...VALLEY_LAKE, name: 'Lago dos Juncos', type: 'water', icon: 'water', priority: 5 },
-  { ...HILL, name: 'Colina da Travessia', type: 'site', icon: 'hill', priority: 5 },
-  ...BIOME_CITIES.map(city => ({
-    ...city,
-    type: 'town',
-    icon: city.biome === 'desert' ? 'sun' : city.biome === 'coast' ? 'anchor' : city.biome === 'forest' ? 'forest' : 'volcano',
-    priority: 10
-  })),
-  { ...BAY, name: 'Costa de Baía Clara', type: 'water', icon: 'water', priority: 4 },
-  { ...VOLCANO, name: 'Cratera', type: 'lava', icon: 'volcano', priority: 7 },
-  ...WORLD_LANDMARKS.map(lm => ({
-    ...lm,
-    type: 'landmark',
-    icon: lm.kind,
-    priority: 4
-  })),
-  ...INTERIOR_LOCATIONS.map(inn => ({
-    ...inn,
-    type: 'interior',
-    icon: 'door',
-    priority: 6
-  }))
-];
+const places = [...ANIME_MAP_PLACES];
 
 export const PLACE_COORDS = Object.freeze(places.map(p => ({ name: p.name, x: p.x, z: p.z, type: p.type })));
-
-// Cores orgânicas do atlas para cada bioma.
-const BIOME_RGB = {
-  meadow: [44, 78, 56],
-  forest: [28, 58, 44],
-  desert: [130, 102, 66],
-  coast: [96, 112, 82],
-  volcanic: [72, 54, 58]
-};
 
 export function regionMapView(x, z, mode = 'region') {
   if (mode === 'overview') return { x: 20, z: -22, span: 910 };
   const { ix, iz } = landTileAt(x, z);
   const tile = landTile(ix, iz);
+  if (tile.core) return { x: 0, z: -22, span: 268 };
   if (tile.destination) return { x: tile.cx, z: tile.cz, span: 186 };
   if (tile.city) return { x: tile.cx, z: tile.cz, span: 159 };
   if (tile.village) return { x: tile.cx, z: tile.cz, span: 164 };
-  if (tile.core) return { x, z, span: 208 };
   return { x: tile.cx, z: tile.cz, span: 182 };
 }
 
@@ -88,105 +39,6 @@ export function mapProjection(view, width, height) {
     north: view.z - height / (2 * scale),
     south: view.z + height / (2 * scale)
   };
-}
-
-// Gera polígono lobulado suave para cada lago orgânico (sem ovais copiados).
-function traceLakePath(ctx, lake, toX, toY, scale, expand = 1) {
-  const segments = lake.lobeA ? 36 : 28;
-  ctx.beginPath();
-  for (let i = 0; i <= segments; i++) {
-    const theta = (i / segments) * Math.PI * 2;
-    const mod = lake.lobeA
-      ? (1 + lake.lobeA * Math.sin(theta * 3 + lake.lobePhase) + lake.lobeB * Math.cos(theta * 2 - lake.lobePhase * .7))
-      : 1;
-    const lx = Math.cos(theta) * lake.rx * mod * expand;
-    const lz = Math.sin(theta) * lake.rz * mod * expand;
-    const c = Math.cos(lake.angle || 0), s = Math.sin(lake.angle || 0);
-    const px = toX(lake.x + lx * c - lz * s);
-    const py = toY(lake.z + lx * s + lz * c);
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-}
-
-// Rasteriza o terreno com transição suave de biomas, relevo sombreado (hillshade) e curvas de nível.
-function createTerrainRaster(doc, projection, width, height, overview) {
-  if (!doc || typeof doc.createElement !== 'function') return null;
-  const step = overview ? 3 : 4;
-  const rw = Math.max(24, Math.ceil(width / step));
-  const rh = Math.max(24, Math.ceil(height / step));
-  const off = doc.createElement('canvas');
-  off.width = rw;
-  off.height = rh;
-  const octx = off.getContext?.('2d');
-  if (!octx || typeof octx.createImageData !== 'function') return null;
-
-  const img = octx.createImageData(rw, rh);
-  if (!img || !img.data) return null;
-  const data = img.data;
-  const { west, north, scale } = projection;
-  const eps = Math.max(2.5, (step / scale) * .85);
-  const contourInterval = overview ? 4.8 : 3.2;
-
-  for (let py = 0; py < rh; py++) {
-    const wz = north + (py * step + step * .5) / scale;
-    for (let px = 0; px < rw; px++) {
-      const wx = west + (px * step + step * .5) / scale;
-      const w = biomeWeightsAt(wx, wz);
-      let r = w.meadow * BIOME_RGB.meadow[0] + w.forest * BIOME_RGB.forest[0]
-        + w.desert * BIOME_RGB.desert[0] + w.coast * BIOME_RGB.coast[0] + w.volcanic * BIOME_RGB.volcanic[0];
-      let g = w.meadow * BIOME_RGB.meadow[1] + w.forest * BIOME_RGB.forest[1]
-        + w.desert * BIOME_RGB.desert[1] + w.coast * BIOME_RGB.coast[1] + w.volcanic * BIOME_RGB.volcanic[1];
-      let b = w.meadow * BIOME_RGB.meadow[2] + w.forest * BIOME_RGB.forest[2]
-        + w.desert * BIOME_RGB.desert[2] + w.coast * BIOME_RGB.coast[2] + w.volcanic * BIOME_RGB.volcanic[2];
-
-      // Textura suave orgânica (manchas de floresta/pergaminho).
-      const grain = Math.sin(wx * .045 + wz * .038) * Math.cos(wx * .031 - wz * .052);
-      r += grain * 6.5;
-      g += grain * 7.5;
-      b += grain * 5.0;
-
-      // Hillshade + curvas de nível usando earthHeight.
-      const h = earthHeight(wx, wz);
-      const hx = earthHeight(wx + eps, wz);
-      const hz = earthHeight(wx, wz + eps);
-      const dx = (hx - h) / eps;
-      const dz = (hz - h) / eps;
-      // Luz vinda de noroeste (-0.65, -0.65).
-      const light = (-dx * .68 - dz * .68);
-      const shade = Math.max(.68, Math.min(1.32, 1 + light * 1.45));
-      r *= shade;
-      g *= shade;
-      b *= shade;
-
-      // Curvas de nível discretas em marrom-sépia/verde escuro.
-      const relH = h - GROUND_Y;
-      const frac = Math.abs(((relH / contourInterval) % 1 + 1) % 1);
-      if (relH > 1.2 && (frac < .07 || frac > .93)) {
-        r *= .84;
-        g *= .84;
-        b *= .82;
-      }
-
-      // Areia clara nas bordas da Baía Clara e rocha próxima ao vulcão.
-      const bayD = lakeRadius(BAY, wx, wz);
-      if (bayD >= .98 && bayD < 1.24) {
-        const s = 1 - (bayD - .98) / .26;
-        r = r + (192 - r) * s * .85;
-        g = g + (170 - g) * s * .85;
-        b = b + (122 - b) * s * .85;
-      }
-
-      const idx = (py * rw + px) * 4;
-      data[idx] = Math.max(0, Math.min(255, r));
-      data[idx + 1] = Math.max(0, Math.min(255, g));
-      data[idx + 2] = Math.max(0, Math.min(255, b));
-      data[idx + 3] = 255;
-    }
-  }
-  octx.putImageData(img, 0, 0);
-  return off;
 }
 
 // Mini ícones ilustrados de atlas para cada tipo de local.
@@ -394,25 +246,17 @@ function paintTerrain(ctx, projection, width, height, labels, overview = false, 
     echoes = null,
     quests = null,
     waypoint = null,
-    zoom = 1
+    zoom = 1,
+    valleyId = 'vento'
   } = options;
+  const animePal = ANIME_BIOME_MAP_COLORS[valleyId] || ANIME_BIOME_MAP_COLORS.vento;
 
-  const { toX, toY, scale, west, east, north, south } = projection;
-  const { ix: i0, iz: j0 } = landTileAt(west, north);
-  const { ix: i1, iz: j1 } = landTileAt(east, south);
+  const { toX, toY, scale } = projection;
 
   // Mantém uma ÚNICA chamada fillRect(0, 0, ...) para compatibilidade com testes de cache do minimapa.
-  ctx.fillStyle = '#203b36';
+  // Fundo uniforme exclusivo do novo mapa anime (sem o mapa antigo por baixo!).
+  ctx.fillStyle = animePal.base;
   ctx.fillRect(0, 0, width, height);
-
-  // #1/#2 Terreno contínuo orgânico com relevo sombreado e curvas de nível.
-  const raster = createTerrainRaster(doc, projection, width, height, overview);
-  if (raster) {
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(raster, 0, 0, width, height);
-    ctx.restore();
-  }
 
   function rect(x, z, w, h, color) {
     ctx.fillStyle = color;
@@ -441,148 +285,95 @@ function paintTerrain(ctx, projection, width, height, labels, overview = false, 
     strokePath(points, mainColor, w);
   }
 
-  // #18/#4 Manchas de bosque orgânicas em setores florestais.
-  for (let iz = j0; iz <= j1; iz++) {
-    for (let ix = i0; ix <= i1; ix++) {
-      const tile = landTile(ix, iz);
-      if (tile.core) continue;
-      if (tile.biome === 'forest' || (tile.biome === 'meadow' && tile.hash % 3 === 0)) {
-        const count = tile.biome === 'forest' ? 5 : 2;
-        for (let k = 0; k < count; k++) {
-          const sx = tile.left + 20 + (((tile.hash >> (k * 3)) % 108));
-          const sz = tile.top + 20 + (((tile.hash >> (k * 3 + 4)) % 108));
-          if (tile.lake && lakeRadius(tile.lake, sx, sz) < 1.3) continue;
-          const r = 11 + ((tile.hash >> (k + 2)) % 9);
-          ellipse(sx, sz, r, r * .88, tile.biome === 'forest' ? 'rgba(26, 54, 38, .55)' : 'rgba(38, 70, 46, .35)');
-        }
-      }
-    }
+  // Novo mapa anime cel-shading (exclusivo — sem terrenos, estradas, lagos ou cidades do mapa antigo!)
+  ellipse(0, -10, 250, 240, animePal.base);
+  ellipse(0, -10, 158, 148, animePal.light);
+
+  // Praças dos acampamentos de missão
+  ellipse(34, -42, 16, 16, 'rgba(205, 185, 130, 0.36)');
+  ellipse(0, -64, 18, 18, 'rgba(205, 185, 130, 0.36)');
+  ellipse(-38, -50, 18, 18, 'rgba(42, 128, 52, 0.42)');
+
+  // Lagoas estilizadas com areia e profundidade
+  for (const w of ANIME_WATER_POOLS) {
+    ellipse(w.x, w.z, w.rx + 2.6, w.rz + 2.6, animePal.sand);
+    ellipse(w.x, w.z, w.rx, w.rz, animePal.waterShallow);
+    ellipse(w.x, w.z, w.rx * 0.65, w.rz * 0.65, animePal.waterDeep);
   }
 
-  // #4 Lagos orgânicos com margem de areia e profundidade.
-  for (let iz = j0; iz <= j1; iz++) {
-    for (let ix = i0; ix <= i1; ix++) {
-      const tile = landTile(ix, iz);
-      if (tile.core || !tile.lake) continue;
-      const lake = tile.lake;
-      traceLakePath(ctx, lake, toX, toY, scale, 1.15);
-      ctx.fillStyle = SAND_SHORE;
-      ctx.fill();
-      traceLakePath(ctx, lake, toX, toY, scale, 1.02);
-      ctx.fillStyle = WATER_SHALLOW;
-      ctx.fill();
-      traceLakePath(ctx, lake, toX, toY, scale, .78);
-      ctx.fillStyle = WATER_MID;
-      ctx.fill();
-      traceLakePath(ctx, lake, toX, toY, scale, .45);
-      ctx.fillStyle = WATER_DEEP;
-      ctx.fill();
-      if (lake.hasIslet) {
-        ellipse(lake.x, lake.z, lake.rx * .16, lake.rz * .16, '#4f7a4d');
-      }
-    }
+  // Estradas curvas reais
+  for (const pts of ANIME_ROADS) {
+    doubleRoad(pts, 4.4, animePal.road);
   }
 
-  // #4/#15 Rios contínuos exteriores com borda suave.
-  for (const r of EXTERIOR_RIVERS) {
-    strokePath(r.points, SAND_SHORE, r.width * 2.15);
-    strokePath(r.points, WATER_SHALLOW, r.width * 1.65);
-    strokePath(r.points, WATER_MID, r.width * 1.05);
+  // Pontes arqueadas sobre as lagoas
+  for (const b of ANIME_BRIDGES) {
+    ctx.save();
+    ctx.translate(toX(b.x), toY(b.z));
+    ctx.rotate(-b.rotY);
+    ctx.fillStyle = '#3a2d20';
+    ctx.fillRect((-b.len * 0.5 - 0.6) * scale, -2.4 * scale, (b.len + 1.2) * scale, 4.8 * scale);
+    ctx.fillStyle = '#c4bba8';
+    ctx.fillRect(-b.len * 0.5 * scale, -1.8 * scale, b.len * scale, 3.6 * scale);
+    ctx.restore();
   }
 
-  // Planície inicial (rio, lago, estradas e campos).
-  const coreInView = west < 148 && east > -148 && north < 128 && south > -168;
-  if (coreInView) {
-    ellipse(-70, 10, 34, 23, 'rgba(30, 62, 44, .58)');
-    ellipse(HILL.x, HILL.z, 26, 26, 'rgba(48, 72, 54, .55)');
-    rect(FIELDS.x - FIELDS.halfW + 8, FIELDS.z - 17, 69, 35, 'rgba(130, 118, 72, .45)');
-    ellipse(VILLAGE.x, VILLAGE.z, 13, 13, 'rgba(116, 108, 86, .62)');
+  // Montanhas gigantes externas + mesas próximas (base rochosa + coroa verde visível!)
+  const drawMountainIcon = (x, z, r, depthRatio, rot, gi) => {
+    ctx.save();
+    ctx.translate(toX(x), toY(z));
+    ctx.rotate(-rot);
+    const rx = r * 1.02 * scale;
+    const rz = r * depthRatio * 1.02 * scale;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 1.04, rz * 1.04, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(24, 20, 16, 0.30)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, rz, 0, 0, Math.PI * 2);
+    ctx.fillStyle = animePal.cliff;
+    ctx.fill();
+    const p = MESA_PLATEAUS[gi] * 1.28;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * p, rz * p, 0, 0, Math.PI * 2);
+    ctx.fillStyle = animePal.cap;
+    ctx.fill();
+    ctx.restore();
+  };
+  for (const m of ANIME_OUTER_MOUNTAINS) {
+    drawMountainIcon(m.x, m.z, m.r, m.depthRatio, m.rot, m.gi);
+  }
+  for (const m of ANIME_MESAS) {
+    drawMountainIcon(m.x, m.z, m.r, 0.9, m.rot, m.gi);
+  }
+  // Falésia + queda d'água da cachoeira norte-oeste
+  drawMountainIcon(ANIME_WATERFALL.cliffX, ANIME_WATERFALL.cliffZ, ANIME_WATERFALL.radius, 1.0, 0, 1);
+  strokePath([[ANIME_WATERFALL.x, ANIME_WATERFALL.z - 8], [ANIME_WATERFALL.x, ANIME_WATERFALL.z + 10]], animePal.waterShallow, 9);
 
-    // Lago dos Juncos com profundidade.
-    traceLakePath(ctx, VALLEY_LAKE, toX, toY, scale, 1.15);
-    ctx.fillStyle = SAND_SHORE; ctx.fill();
-    traceLakePath(ctx, VALLEY_LAKE, toX, toY, scale, 1.0);
-    ctx.fillStyle = WATER_SHALLOW; ctx.fill();
-    traceLakePath(ctx, VALLEY_LAKE, toX, toY, scale, .65);
-    ctx.fillStyle = WATER_DEEP; ctx.fill();
-
-    // Rio de Vidro.
-    strokePath(RIVER_POINTS, SAND_SHORE, 15.2);
-    strokePath(RIVER_POINTS, WATER_SHALLOW, 12.6);
-    strokePath(RIVER_POINTS, WATER_MID, 8.2);
-    strokePath(TRACK_POINTS, TRAIL, 1.9, true);
-    strokePath(RIVERSIDE_POINTS, TRAIL, 1.8, true);
-    for (const route of [ROAD_POINTS, CITY_ROAD, VALLEY_ROAD, DESERT_ROAD, FOREST_ROAD]) {
-      doubleRoad(route, 3.3);
-    }
-    rect(BRIDGE.x - BRIDGE.halfW, BRIDGE.z - BRIDGE.halfD, 7, 15, '#e8d7aa');
+  // Arcos naturais de pedra
+  for (const a of ANIME_ARCHES) {
+    ctx.save();
+    ctx.translate(toX(a.x), toY(a.z));
+    ctx.rotate(-a.rot);
+    ctx.fillStyle = '#3a2d20';
+    ctx.fillRect(-13 * a.sc * scale, -3.4 * a.sc * scale, 26 * a.sc * scale, 6.8 * a.sc * scale);
+    ctx.fillStyle = animePal.cliff;
+    ctx.fillRect(-12 * a.sc * scale, -2.5 * a.sc * scale, 24 * a.sc * scale, 5.0 * a.sc * scale);
+    ctx.restore();
   }
 
-  // Baía Clara com margem de areia e profundidade oceânica.
-  if (west < BAY.x + BAY.rx * 1.25 && east > BAY.x - BAY.rx * 1.25
-      && north < BAY.z + BAY.rz * 1.25 && south > BAY.z - BAY.rz * 1.25) {
-    ellipse(BAY.x, BAY.z, BAY.rx * 1.12, BAY.rz * 1.14, '#cbb484');
-    ellipse(BAY.x, BAY.z, BAY.rx * 1.01, BAY.rz * 1.01, WATER_SHALLOW);
-    ellipse(BAY.x, BAY.z, BAY.rx * .82, BAY.rz * .8, WATER_MID);
-    ellipse(BAY.x, BAY.z, BAY.rx * .55, BAY.rz * .52, WATER_DEEP);
-    // Doca da Baía Clara.
-    rect(COAST_DOCK.x - 2, COAST_DOCK.z - COAST_DOCK.width / 2, COAST_DOCK.length, COAST_DOCK.width, '#b58d5e');
+  // Casinhas em cúpula coloridas
+  for (const h of ANIME_HOUSES) {
+    ellipse(h.x, h.z, 4.2 * h.sc, 4.2 * h.sc, '#2a221b');
+    ellipse(h.x, h.z, 3.6 * h.sc, 3.6 * h.sc, animePal.roof[h.roofIdx] || animePal.roof[0]);
+    ellipse(h.x, h.z, 1.2 * h.sc, 1.2 * h.sc, '#e8dcc5');
   }
 
-  // Vulcão e rio de lava.
-  if (west < VOLCANO.x + VOLCANO.radius * 1.2 && east > VOLCANO.x - VOLCANO.radius * 1.2
-      && north < VOLCANO.z + VOLCANO.radius * 1.2 && south > VOLCANO.z - VOLCANO.radius * 1.2) {
-    ellipse(VOLCANO.x, VOLCANO.z, VOLCANO.radius * .92, VOLCANO.radius * .92, 'rgba(66, 44, 48, .85)');
-    ellipse(VOLCANO.x, VOLCANO.z, VOLCANO.radius * .62, VOLCANO.radius * .62, 'rgba(92, 58, 56, .9)');
-    ellipse(VOLCANO.x, VOLCANO.z, VOLCANO.lavaRadius * 1.25, VOLCANO.lavaRadius * 1.25, 'rgba(255, 118, 50, .45)');
-    ellipse(VOLCANO.x, VOLCANO.z, VOLCANO.lavaRadius, VOLCANO.lavaRadius, '#ff8d44');
-    strokePath(LAVA_RUN, '#ff7d3a', 2.8);
-  }
+  // Praça e prédio da Guilda no centro
+  ellipse(ANIME_GUILD.x, ANIME_GUILD.z, 13, 12, 'rgba(182, 166, 134, 0.72)');
+  rect(ANIME_GUILD.x - 8, ANIME_GUILD.z - 6, 16, 12, '#d8c5a0');
 
-  // #3 Estradas sinuosas exteriores (apenas rotas principais com borda dupla — sem grade `+`).
   const townMarkers = [];
-  for (let iz = j0; iz <= j1; iz++) {
-    for (let ix = i0; ix <= i1; ix++) {
-      const tile = landTile(ix, iz);
-      if (tile.core) continue;
-      const { zPath, xPath } = tileRoadCurves(tile);
-      const pV = isPrimaryRoad(ix, iz, 'z');
-      const pH = isPrimaryRoad(ix, iz, 'x');
-      if (pV || tile.city || tile.village || tile.destination) {
-        const pts = [];
-        for (let k = 0; k <= 8; k++) {
-          const z = tile.top + (LAND_TILE * k) / 8;
-          pts.push([zPath(z), z]);
-        }
-        if (pV) doubleRoad(pts, overview ? 3.5 : 3.9);
-        else strokePath(pts, TRAIL, 1.9, true);
-      }
-      if (pH || tile.city || tile.village || tile.destination) {
-        const pts = [];
-        for (let k = 0; k <= 8; k++) {
-          const x = tile.left + (LAND_TILE * k) / 8;
-          pts.push([x, xPath(x)]);
-        }
-        if (pH) doubleRoad(pts, overview ? 3.5 : 3.9);
-        else strokePath(pts, TRAIL, 1.9, true);
-      }
-
-      // #5 Plantas reais das cidades/povoados.
-      if (tile.city || tile.village || tile.destination) {
-        ellipse(tile.cx, tile.cz, 48, 44, 'rgba(90, 92, 68, .42)');
-        for (const lot of settlementLots(tile)) {
-          const w = tile.city || tile.destination ? 9.2 : 6.4;
-          const d = tile.city || tile.destination ? 7.0 : 5.8;
-          ctx.fillStyle = '#3d3025';
-          ctx.fillRect(toX(lot.x - w * .5) - .8, toY(lot.z - d * .5) - .8, w * scale + 1.6, d * scale + 1.6);
-          rect(lot.x - w * .5, lot.z - d * .5, w, d, '#cbb997');
-        }
-        if (tile.village && !(ix === 1 && iz === 2)) {
-          townMarkers.push({ x: tile.cx, z: tile.cz, name: 'Povoado', type: 'town', icon: 'village', priority: 3 });
-        }
-      }
-    }
-  }
 
   // #7 Névoa de exploração estilo pergaminho (opcional e só no mapa completo).
   if (showFog && labels && ctx.createRadialGradient) {
@@ -850,9 +641,10 @@ export function createEarthMaps(minimap, fullMap) {
   buffer.width = 352;
   buffer.height = 352;
   const cached = buffer.getContext('2d');
-  const miniSpan = 116;
-  const discovered = new Set(['Vila do Vale', 'Ponte do Rio de Vidro']);
+  const miniSpan = 136;
+  const discovered = new Set(['Guilda do Vale', 'Vila Leste', 'Vila Oeste']);
   const visitedCells = new Set();
+  let valleyId = 'vento';
   let hitPins = [];
   let cacheKey = '';
   let cacheView;
@@ -860,6 +652,13 @@ export function createEarthMaps(minimap, fullMap) {
   let waypoint = null;
   let lastProjection = null;
   let cameraState = { mode: 'region', zoom: 1, panX: 0, panZ: 0 };
+
+  function setValley(id) {
+    if (!id || valleyId === id) return;
+    valleyId = id;
+    cacheKey = '';
+    lastPose = null;
+  }
 
   function markDiscovered(name) {
     if (!name) return false;
@@ -935,11 +734,11 @@ export function createEarthMaps(minimap, fullMap) {
     lastPose = { x: position.x, z: position.z, yaw };
     revealAt(position.x, position.z);
     const { ix, iz } = landTileAt(position.x, position.z);
-    const key = `${ix},${iz}`;
+    const key = `${ix},${iz}:${valleyId}`;
     if (key !== cacheKey) {
       const tile = landTile(ix, iz);
       cacheView = mapProjection({ x: tile.cx, z: tile.cz, span: LAND_TILE + miniSpan + 4 }, buffer.width, buffer.height);
-      paintTerrain(cached, cacheView, buffer.width, buffer.height, false, false, { doc });
+      paintTerrain(cached, cacheView, buffer.width, buffer.height, false, false, { doc, valleyId });
       cacheKey = key;
     }
     const size = miniSpan * cacheView.scale;
@@ -981,7 +780,7 @@ export function createEarthMaps(minimap, fullMap) {
     fullMap.height = Math.round(height * dpr);
     full.setTransform(dpr, 0, 0, dpr, 0, 0);
     hitPins = [];
-    const baseView = regionMapView(position.x, position.z, mode);
+    const baseView = { x: 0, z: -16, span: mode === 'overview' ? 540 : 268 };
     const view = {
       x: baseView.x + cameraState.panX,
       z: baseView.z + cameraState.panZ,
@@ -999,7 +798,8 @@ export function createEarthMaps(minimap, fullMap) {
       echoes: options.echoes,
       quests: options.quests,
       waypoint,
-      zoom: cameraState.zoom
+      zoom: cameraState.zoom,
+      valleyId
     });
     const x = projection.toX(position.x), z = projection.toY(position.z);
     const inside = x >= 0 && z >= 0 && x <= width && z <= height;
@@ -1012,7 +812,7 @@ export function createEarthMaps(minimap, fullMap) {
 
   return {
     drawMini, drawFull, markDiscovered, getDiscovered, pickPlace,
-    revealAt, setWaypoint, clearWaypoint, getWaypoint,
+    revealAt, setWaypoint, clearWaypoint, getWaypoint, setValley,
     setZoom, panBy, resetView, screenToWorld,
     get zoom() { return cameraState.zoom; }
   };

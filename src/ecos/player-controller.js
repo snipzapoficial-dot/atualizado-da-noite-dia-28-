@@ -9,7 +9,7 @@ import {
 } from './logic/weapon.js';
 import { createBowProjectiles } from './bow.js';
 
-const WALK_SPEED = 4.6;
+const WALK_SPEED = 4.8;
 const RUN_SPEED = 8.4;
 const TURBO_RUN_SPEED = 11.4;
 const DODGE_SPEED = 11.2;
@@ -65,6 +65,11 @@ export function createPlayerController({ world, camera, player, effects, audio, 
   let staminaEnabled = true;
   let ninjaSprint = false;
   let ninjaGhostTimer = 0;
+  let ninjaBurstCd = 0;
+  let wallBlocked = false;
+  let wallBlockedTime = 0;
+  let prevMoving = false;
+  let lastGhostX = 0, lastGhostZ = 0, hasLastGhost = false;
   let potions = 2;
   let blockT = 0;
   let parryWindow = 0;
@@ -220,6 +225,7 @@ export function createPlayerController({ world, camera, player, effects, audio, 
     if (lungeBoostT > 0) lungeBoostT = Math.max(0, lungeBoostT - stepDt);
     if (bowCd > 0) bowCd = Math.max(0, bowCd - stepDt);
     if (bowAimHoldT > 0) bowAimHoldT = Math.max(0, bowAimHoldT - stepDt);
+    if (ninjaBurstCd > 0) ninjaBurstCd = Math.max(0, ninjaBurstCd - stepDt);
     if (comboTimer > 0) {
       comboTimer = Math.max(0, comboTimer - dt);
       if (comboTimer === 0) comboHits = 0;
@@ -500,27 +506,22 @@ export function createPlayerController({ world, camera, player, effects, audio, 
     // Corrida em 2 modos pela barra de estamina:
     // - Cheia (100% -> 50%): explosão inicial + corrida ninja com as mãos para trás!
     // - Abaixo de 50% (até 0%): corrida normal padrão (sem ficar lento).
+    // Evita disparar/repetir corrida turbo ou fantasmas quando o jogador está travado numa parede.
     const wantsRun = controls.run && dirLen > 0.12 && !swimming && !onWater && !charging && !bowDrawing && !blockT && !vitals.dead;
+    const prevRunX = x, prevRunZ = z;
+    let movedDist = 0;
+    let hitWallThisFrame = false;
+    let pendingNinjaBurst = false;
     if (staminaEnabled) {
-      if (wantsRun) {
-        if (!ninjaSprint && stamina >= maxStamina * 0.95) {
+      if (wantsRun && !wallBlocked) {
+        if (!ninjaSprint && stamina >= maxStamina * 0.95 && ninjaBurstCd <= 0 && wallBlockedTime <= 0.02) {
           ninjaSprint = true;
-          ninjaGhostTimer = 0;
-          audio.play?.('lunge');
-          effects.pulse?.({ x, z, y: Math.max(.12, y - groundY + .12), r0: .3, r1: 2.8, dur: .36, color: stanceColor(), opacity: .88 });
-          effects.windCone?.(x, y - groundY + 1.15, z, facing, stanceColor(), .42);
-          effects.burst?.(x, y - groundY + 1.0, z, stanceColor(), 14);
-          effects.afterimage?.(x, y - groundY, z, facing, stanceColor(), .34);
-          camera.pulseZoom?.(0.75);
-          camera.addShake?.(0.22);
+          ninjaGhostTimer = 0.08;
+          ninjaBurstCd = 0.65;
+          pendingNinjaBurst = true;
         }
         if (ninjaSprint) {
           stamina = Math.max(0, stamina - 20 * stepDt);
-          ninjaGhostTimer -= stepDt;
-          if (ninjaGhostTimer <= 0 && grounded) {
-            ninjaGhostTimer = 0.13;
-            effects.afterimage?.(x, y - groundY, z, facing, stanceColor(), .24);
-          }
           if (stamina <= maxStamina * 0.5) {
             ninjaSprint = false;
             effects.pulse?.({ x, z, y: Math.max(.08, y - groundY + .08), r0: .22, r1: 1.4, dur: .24, color: 0xffffff, opacity: .35 });
@@ -536,28 +537,66 @@ export function createPlayerController({ world, camera, player, effects, audio, 
       ninjaSprint = false;
       stamina = maxStamina;
     }
-    const sprinting = wantsRun;
+    const sprinting = wantsRun && !wallBlocked;
+
+    const spawnGhostIfMoved = (col, dur, minDist = 0.42) => {
+      if (hasLastGhost && Math.hypot(x - lastGhostX, z - lastGhostZ) < minDist) return;
+      hasLastGhost = true;
+      lastGhostX = x;
+      lastGhostZ = z;
+      effects.afterimage?.(x, y - groundY, z, facing, col, dur);
+    };
+
+    // Sub-passo de colisão (máx 0.20m) para impedir atravessar pedras, troncos ou corrimões em alta velocidade.
+    const moveStep = (sx, sz, dx, dz) => {
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 0.2) return moveAndCollide(sx, sz, dx, dz, world, undefined, SWIM_COLLISION);
+      const n = Math.min(8, Math.ceil(dist / 0.2));
+      const mx = dx / n, mz = dz / n;
+      let cx = sx, cz = sz, hitX = false, hitZ = false;
+      for (let i = 0; i < n; i++) {
+        const r = moveAndCollide(cx, cz, mx, mz, world, undefined, SWIM_COLLISION);
+        cx = r.x; cz = r.z;
+        if (r.hitX) hitX = true;
+        if (r.hitZ) hitZ = true;
+      }
+      return { x: cx, z: cz, hitX, hitZ };
+    };
 
     // Deslocamento.
     const dodging = vitals.dodgeT > 0;
     if (dodging) {
       const step = DODGE_SPEED * stepDt;
-      const res = moveAndCollide(x, z, dodgeX * step, dodgeZ * step, world, undefined, SWIM_COLLISION);
+      const res = moveStep(x, z, dodgeX * step, dodgeZ * step);
       x = res.x; z = res.z;
-      vx = dodgeX * DODGE_SPEED;
-      vz = dodgeZ * DODGE_SPEED;
+      movedDist = Math.hypot(x - prevRunX, z - prevRunZ);
+      hitWallThisFrame = res.hitX || res.hitZ;
+      if (hitWallThisFrame) {
+        vx = (x - prevRunX) / Math.max(1e-4, stepDt);
+        vz = (z - prevRunZ) / Math.max(1e-4, stepDt);
+      } else {
+        vx = dodgeX * DODGE_SPEED;
+        vz = dodgeZ * DODGE_SPEED;
+      }
       facing = Math.atan2(-dodgeX, -dodgeZ);
       ghostTimer -= stepDt;
-      if (ghostTimer <= 0) {
-        ghostTimer = 0.065;
-        effects.afterimage?.(x, y - groundY, z, facing, stanceColor(), .24);
+      if (ghostTimer <= 0 && movedDist > step * 0.25) {
+        ghostTimer = 0.085;
+        spawnGhostIfMoved(stanceColor(), .22, 0.42);
       }
     } else if (lungeBoostT > 0 && !vitals.dead) {
       const lungeSpeed = 9.4;
-      const res = moveAndCollide(x, z, lungeX * lungeSpeed * stepDt, lungeZ * lungeSpeed * stepDt, world, undefined, SWIM_COLLISION);
+      const res = moveStep(x, z, lungeX * lungeSpeed * stepDt, lungeZ * lungeSpeed * stepDt);
       x = res.x; z = res.z;
-      vx = lungeX * lungeSpeed;
-      vz = lungeZ * lungeSpeed;
+      movedDist = Math.hypot(x - prevRunX, z - prevRunZ);
+      hitWallThisFrame = res.hitX || res.hitZ;
+      if (hitWallThisFrame) {
+        vx = (x - prevRunX) / Math.max(1e-4, stepDt);
+        vz = (z - prevRunZ) / Math.max(1e-4, stepDt);
+      } else {
+        vx = lungeX * lungeSpeed;
+        vz = lungeZ * lungeSpeed;
+      }
       facing = Math.atan2(-lungeX, -lungeZ);
     } else if (!vitals.dead) {
       const baseSpeed = swimming
@@ -574,7 +613,7 @@ export function createPlayerController({ world, camera, player, effects, audio, 
         * moveScale(weapon)
         * (charging ? .45 : 1)
         * (blockT ? .38 : 1)
-        * (bowDrawing ? .58 : 1)
+        * (bowDrawing ? .68 : 1)
         * (landT > 0 ? .82 : 1);
       const targetVx = dirX * speed;
       const targetVz = dirZ * speed;
@@ -582,12 +621,50 @@ export function createPlayerController({ world, camera, player, effects, audio, 
       const k = 1 - Math.exp(-stepDt * rate);
       vx += (targetVx - vx) * k;
       vz += (targetVz - vz) * k;
-      const res = moveAndCollide(x, z, vx * stepDt, vz * stepDt, world, undefined, SWIM_COLLISION);
+      const res = moveStep(x, z, vx * stepDt, vz * stepDt);
       x = res.x; z = res.z;
-      if (res.hitX) vx = 0;
-      if (res.hitZ) vz = 0;
+      const movedX = (x - prevRunX) / Math.max(1e-4, stepDt);
+      const movedZ = (z - prevRunZ) / Math.max(1e-4, stepDt);
+      movedDist = Math.hypot(x - prevRunX, z - prevRunZ);
+      hitWallThisFrame = res.hitX || res.hitZ;
+      if (res.hitX) vx = Math.abs(movedX) < 0.35 ? 0 : movedX;
+      if (res.hitZ) vz = Math.abs(movedZ) < 0.35 ? 0 : movedZ;
     } else {
       vx = vz = 0;
+    }
+
+    const actualSpeed = movedDist / Math.max(1e-4, stepDt);
+    if (hitWallThisFrame && dirLen > 0.12 && actualSpeed < 0.85) {
+      wallBlockedTime += stepDt;
+      wallBlocked = wallBlockedTime >= 0.06;
+    } else if (!hitWallThisFrame || actualSpeed >= 1.4 || dirLen <= 0.12) {
+      wallBlockedTime = 0;
+      wallBlocked = false;
+    }
+
+    if (wallBlocked && ninjaSprint) {
+      ninjaSprint = false;
+      pendingNinjaBurst = false;
+    }
+
+    if (pendingNinjaBurst && ninjaSprint && actualSpeed >= 1.8) {
+      audio.play?.('lunge');
+      effects.pulse?.({ x, z, y: Math.max(.12, y - groundY + .12), r0: .3, r1: 2.8, dur: .36, color: stanceColor(), opacity: .88 });
+      effects.windCone?.(x, y - groundY + 1.15, z, facing, stanceColor(), .42);
+      effects.burst?.(x, y - groundY + 1.0, z, stanceColor(), 14);
+      spawnGhostIfMoved(stanceColor(), .28, 0.2);
+      camera.pulseZoom?.(0.75);
+      camera.addShake?.(0.22);
+    } else if (pendingNinjaBurst && actualSpeed < 1.8) {
+      ninjaSprint = false;
+    }
+
+    if (ninjaSprint && !dodging && grounded && actualSpeed >= 2.5) {
+      ninjaGhostTimer -= stepDt;
+      if (ninjaGhostTimer <= 0) {
+        ninjaGhostTimer = 0.16;
+        spawnGhostIfMoved(stanceColor(), .22, 0.55);
+      }
     }
 
     groundY = groundAt(x, z);
@@ -641,24 +718,44 @@ export function createPlayerController({ world, camera, player, effects, audio, 
         if (!swimming) effects.dust?.(x, z, 'water', 2);
         rippleTime = .28;
       }
-    } else if (grounded && Math.hypot(vx, vz) > WALK_SPEED * 1.05 && !vitals.dead) {
+    } else if (grounded && actualSpeed > WALK_SPEED * 1.05 && !vitals.dead) {
       dustTime -= stepDt;
       if (dustTime <= 0) {
         effects.dust?.(x, z, 'dirt', 2);
         dustTime = .15;
       }
-    } else if (grounded && dirLen < .12 && Math.hypot(vx, vz) > WALK_SPEED * 1.15 && skidCooldown <= 0 && !vitals.dead) {
+    } else if (grounded && dirLen < .12 && actualSpeed > WALK_SPEED * 1.15 && skidCooldown <= 0 && !vitals.dead) {
       // Poeira de frenagem ao parar bruscamente da corrida.
       effects.dust?.(x, z, 'dirt', 4);
       skidCooldown = .35;
     }
 
     const speedNow = Math.hypot(vx, vz);
-    const moving = speedNow > .2 && !vitals.dead;
+    const holdingMove = !vitals.dead && dirLen > 0.12;
+    const physicallyMoving = !vitals.dead && !wallBlocked && actualSpeed > 0.22 && speedNow > (prevMoving ? 0.25 : 0.55);
+    const moving = physicallyMoving || holdingMove;
+    prevMoving = physicallyMoving;
+    const intendedSpeed = (swimming
+      ? SWIM_SPEED
+      : onWater
+        ? WADE_SPEED
+        : (controls.run && !charging && !bowDrawing && !blockT)
+          ? RUN_SPEED
+          : WALK_SPEED)
+      * speedMultBonus
+      * moveScale(weapon)
+      * (charging ? .45 : 1)
+      * (blockT ? .38 : 1)
+      * (bowDrawing ? .68 : 1)
+      * Math.min(1, dirLen);
+    // Estilo clássico de PS2: ao empurrar contra pedra/parede, mantém a animação de andar/correr no lugar.
+    const animSpeed = physicallyMoving ? speedNow : (holdingMove ? intendedSpeed : 0);
     const locked = camera.lockTarget;
     const bowAiming = weaponType === 'bow' && !swimming && !vitals.dead && (bowDrawing || bowAimHoldT > 0);
     if (weapon.phase === 'idle' && !bowAiming && moving && !dodging) {
-      const heading = locked ? Math.atan2(x - locked.x, z - locked.z) : Math.atan2(-vx, -vz);
+      const heading = locked
+        ? Math.atan2(x - locked.x, z - locked.z)
+        : (physicallyMoving ? Math.atan2(-vx, -vz) : Math.atan2(-dirX, -dirZ));
       facing = turnToward(facing, heading, stepDt * 16);
     } else if (weapon.phase !== 'idle' || blockT || bowAiming) {
       const targetYaw = locked ? Math.atan2(x - locked.x, z - locked.z) : Math.atan2(-fwd.x, -fwd.z);
@@ -776,14 +873,15 @@ export function createPlayerController({ world, camera, player, effects, audio, 
     avatar.position.set(x, y, z);
     avatar.rotation.y = facing;
     const swing = currentSwing(weapon);
-    animate(stepDt, moving, Math.min(speedNow / RUN_SPEED, 1), blockT ? 0.25 : 0, swingPose(weapon), {
+    animate(stepDt, moving, Math.min(animSpeed / RUN_SPEED, 1), blockT ? 0.25 : 0, swingPose(weapon), {
+      speed: animSpeed,
       airborne: !grounded && !swimming,
       swimming,
       swimSurfaceY: waterY,
       dodging: vitals.dodgeT > 0,
       swingDur: swing ? swing.windup + swing.active + swing.recovery : 0,
-      turnLean: moving && !swimming ? turnRate * 0.032 : 0,
-      sprintLean: ninjaSprint ? 0.44 : sprinting ? 0.14 : (lungeBoostT > 0 ? 0.22 : 0),
+      turnLean: physicallyMoving && !swimming ? turnRate * 0.032 : 0,
+      sprintLean: ninjaSprint ? 0.44 : sprinting ? 0.14 : (wallBlocked && holdingMove && controls.run ? 0.08 : (lungeBoostT > 0 ? 0.22 : 0)),
       ninjaSprint,
       bowAiming,
       bowPitch,
@@ -834,6 +932,11 @@ export function createPlayerController({ world, camera, player, effects, audio, 
       stamina = maxStamina;
       ninjaSprint = false;
       ninjaGhostTimer = 0;
+      ninjaBurstCd = 0;
+      wallBlocked = false;
+      wallBlockedTime = 0;
+      prevMoving = false;
+      hasLastGhost = false;
       bowDrawing = false;
       bowDrawTime = 0;
       bowCd = 0;
@@ -868,6 +971,11 @@ export function createPlayerController({ world, camera, player, effects, audio, 
       y = swimming ? waterY - FLOAT_DEPTH : groundY;
       vy = 0; vx = vz = 0;
       grounded = !swimming;
+      wallBlocked = false;
+      wallBlockedTime = 0;
+      prevMoving = false;
+      hasLastGhost = false;
+      ninjaSprint = false;
       avatar.position.set(x, y, z);
       proxy.x = x; proxy.z = z;
     },

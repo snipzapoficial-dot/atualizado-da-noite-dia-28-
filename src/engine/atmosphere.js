@@ -2,19 +2,19 @@ import * as THREE from 'three';
 
 const presets = {
   day: {
-    zenith: 0x377cbe, horizon: 0xb8d9ec, cloud: 0xfff6e4, sun: 0xffe9ba,
-    direction: [0.45, 0.78, 0.43], fog: 0xb8d9ec, ambient: 0xe4f2ff,
-    ground: 0x697c62, ambientIntensity: 1.6, sunIntensity: 3.0, exposure: 1.05
+    zenith: 0x1174e0, horizon: 0x9ce2ff, cloud: 0xffffff, cloudShadow: 0x8cc2eb, sun: 0xfff3c8,
+    direction: [0.46, 0.72, 0.52], fog: 0x9ad8f7, ambient: 0xd9f0ff,
+    ground: 0x588a4a, ambientIntensity: 1.55, sunIntensity: 3.1, exposure: 1.04
   },
   golden: {
-    zenith: 0x5e729c, horizon: 0xffb477, cloud: 0xffdbc5, sun: 0xffd181,
-    direction: [0.72, 0.27, -0.64], fog: 0xd7a08a, ambient: 0xabc5f1,
-    ground: 0x8b625a, ambientIntensity: 1.25, sunIntensity: 3.4, exposure: 1.03
+    zenith: 0x3b4d9a, horizon: 0xffa65e, cloud: 0xffe4c4, cloudShadow: 0xc27aa0, sun: 0xffd07a,
+    direction: [0.76, 0.28, -0.58], fog: 0xe3a080, ambient: 0xb5c2f2,
+    ground: 0x8c5b48, ambientIntensity: 1.25, sunIntensity: 3.35, exposure: 1.03
   },
   night: {
-    zenith: 0x0a1433, horizon: 0x293c63, cloud: 0x263858, sun: 0xc6d9ff,
-    direction: [-0.42, 0.49, -0.76], fog: 0x263a58, ambient: 0xa3bcf5,
-    ground: 0x5a6380, ambientIntensity: 0.95, sunIntensity: 0.58, exposure: 1.13
+    zenith: 0x07102c, horizon: 0x203568, cloud: 0x334b7a, cloudShadow: 0x182545, sun: 0xd0e2ff,
+    direction: [-0.42, 0.52, -0.74], fog: 0x1d305c, ambient: 0x8ea9ec,
+    ground: 0x3b4a68, ambientIntensity: 0.92, sunIntensity: 0.62, exposure: 1.12
   }
 };
 
@@ -26,13 +26,16 @@ void main() {
 }
 `;
 
+// Céu estilo anime (inspirado em céus azuis vibrantes com nuvens cúmulos volumosas e sombreadas).
 const fragmentShader = `
 uniform vec3 zenith;
 uniform vec3 horizon;
 uniform vec3 cloudColor;
+uniform vec3 cloudShadow;
 uniform vec3 sunColor;
 uniform vec3 sunDirection;
 uniform float night;
+uniform float time;
 varying vec3 vDirection;
 
 float hash(vec2 p) {
@@ -41,35 +44,70 @@ float hash(vec2 p) {
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x),
-             mix(hash(i + vec2(0., 1.)), hash(i + vec2(1., 1.)), f.x), f.y);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
 }
+float fbm(vec2 p) {
+  float v = noise(p) * 0.56;
+  v += noise(p * 2.07 + vec2(7.3, 11.4)) * 0.28;
+  v += noise(p * 4.13 + vec2(-5.2, 3.8)) * 0.16;
+  return v;
+}
+
 void main() {
   vec3 d = normalize(vDirection);
   float h = clamp(d.y, 0.0, 1.0);
-  vec3 color = mix(horizon, zenith, pow(max(h, 0.0001), 0.52));
-  float facing = max(dot(d, sunDirection), 0.0);
-  color += sunColor * pow(max(facing, 0.0001), 18.0) * mix(0.14, 0.035, night);
-  color = mix(color, sunColor * mix(2.0, 0.9, night), smoothstep(0.9992, 0.99965, facing));
 
-  if (night > 0.5 && d.y > 0.05) {
-    vec2 starGrid = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * 27.0;
+  // Gradiente de céu em três faixas suaves com brilho vibrante no horizonte.
+  vec3 skyLow = mix(horizon, zenith, smoothstep(0.0, 0.38, h));
+  vec3 color = mix(skyLow, zenith * 0.92, smoothstep(0.35, 0.92, h));
+  float hBand = exp(-abs(h - 0.02) * 7.5);
+  color = mix(color, mix(horizon, vec3(1.0, 0.98, 0.93), 0.22 * (1.0 - night)), hBand * 0.38);
+
+  // Disco solar/lunar estilizado + halo suave.
+  float facing = max(dot(d, normalize(sunDirection)), 0.0);
+  color += sunColor * pow(max(facing, 0.0001), 14.0) * mix(0.24, 0.05, night);
+  color += sunColor * pow(max(facing, 0.0001), 90.0) * mix(0.45, 0.16, night);
+  color = mix(color, sunColor * mix(2.1, 1.05, night), smoothstep(0.9982, 0.9994, facing));
+
+  // Estrelas cintilantes à noite.
+  if (night > 0.2 && d.y > 0.04) {
+    vec2 starGrid = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * 29.0;
     vec2 cell = floor(starGrid);
     float density = hash(cell);
     vec2 center = vec2(hash(cell + 19.0), hash(cell - 7.0)) * 0.56 + 0.22;
-    float point = 1.0 - smoothstep(0.035, 0.105, length(fract(starGrid) - center));
-    float stars = point * step(0.91, density) * smoothstep(0.05, 0.24, d.y);
-    color += vec3(0.49, 0.65, 0.90) * stars * density;
+    float point = 1.0 - smoothstep(0.03, 0.095, length(fract(starGrid) - center));
+    float twinkle = 0.68 + 0.32 * sin(time * 2.4 + density * 40.0);
+    float stars = point * step(0.9, density) * smoothstep(0.04, 0.24, d.y) * night;
+    color += vec3(0.68, 0.82, 1.0) * stars * density * twinkle;
   }
 
-  if(d.y > 0.025) {
-    // Duas oitavas em vez de três: o céu cobre a tela toda e cada noise()
-    // roda para cada pixel; a diferença visual é mínima.
-    vec2 p = d.xz / max(d.y + 0.28, 0.3) * 3.8;
-    float n = noise(p) * 0.66 + noise(p*2.1+12.0) * 0.34;
-    float clouds = smoothstep(0.58, 0.76, n) * smoothstep(0.025, 0.19, d.y);
-    color = mix(color, cloudColor, clouds * 0.75);
+  // Nuvens cúmulos grandes em estilo anime (sombra azulada embaixo + topo iluminado).
+  if (d.y > 0.01) {
+    vec2 proj = d.xz / (d.y + 0.22);
+    vec2 drift = vec2(time * 0.018, time * 0.007);
+
+    // Camada alta (nuvens amplas de fundo)
+    vec2 p1 = proj * 1.9 + drift * 0.65;
+    float c1 = fbm(p1);
+    float mask1 = smoothstep(0.48, 0.57, c1) * smoothstep(0.01, 0.13, d.y);
+    float shade1 = smoothstep(0.48, 0.69, fbm(p1 + normalize(sunDirection).xz * 0.09 + vec2(0.0, 0.05)));
+    vec3 col1 = mix(cloudShadow, cloudColor, mix(0.35, 1.0, shade1));
+    color = mix(color, col1, mask1 * 0.82);
+
+    // Camada de horizonte tipo cumulus gigantes (como em Dragon Ball Z!)
+    float ang = atan(d.z, d.x);
+    float billow = fbm(vec2(ang * 3.1 + time * 0.009, d.y * 5.2 + 2.4));
+    float puffEdge = 0.12 + billow * 0.22;
+    float wall = (1.0 - smoothstep(puffEdge - 0.035, puffEdge + 0.015, d.y)) * smoothstep(0.01, 0.08, d.y);
+    float puffLit = smoothstep(0.36, 0.64, billow + (d.y - 0.09) * 1.35);
+    vec3 wallCol = mix(cloudShadow * 1.05, cloudColor, smoothstep(0.18, 0.82, puffLit));
+    color = mix(color, wallCol, wall * 0.72 * (1.0 - night * 0.55));
   }
+
   gl_FragColor = vec4(color, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -77,41 +115,55 @@ void main() {
 `;
 
 const TIME_KEYS = [
-  { h: 0, zenith: 0x0a1433, horizon: 0x223354, cloud: 0x243452, sun: 0xbdd4ff, fog: 0x1e2e4d, ambient: 0x8ea9e0, ground: 0x454e66, ambientI: 0.9, sunI: 0.52, exp: 1.12, night: 1 },
-  { h: 5.5, zenith: 0x283e73, horizon: 0xffa67e, cloud: 0xffccb8, sun: 0xffbe88, fog: 0xc28f82, ambient: 0xc2b8df, ground: 0x6b5a55, ambientI: 1.15, sunI: 1.8, exp: 1.06, night: 0.45 },
-  { h: 8, zenith: 0x3b7ec2, horizon: 0xc4e0f0, cloud: 0xfff8eb, sun: 0xffecc2, fog: 0xc4e0f0, ambient: 0xe6f3ff, ground: 0x697c62, ambientI: 1.55, sunI: 2.85, exp: 1.05, night: 0 },
-  { h: 12.5, zenith: 0x2f74ba, horizon: 0xb8d9ec, cloud: 0xfffaf0, sun: 0xfff1cc, fog: 0xb8d9ec, ambient: 0xe8f4ff, ground: 0x6b7f62, ambientI: 1.65, sunI: 3.15, exp: 1.04, night: 0 },
-  { h: 17.8, zenith: 0x566996, horizon: 0xffad6b, cloud: 0xffd7bf, sun: 0xffcb78, fog: 0xd99b80, ambient: 0xb2c3eb, ground: 0x865d52, ambientI: 1.28, sunI: 3.25, exp: 1.03, night: 0.12 },
-  { h: 20, zenith: 0x1a264d, horizon: 0x574c6e, cloud: 0x45435e, sun: 0xcfd7ff, fog: 0x383e5c, ambient: 0x91a7dc, ground: 0x50536a, ambientI: 1.0, sunI: 0.85, exp: 1.09, night: 0.85 },
-  { h: 24, zenith: 0x0a1433, horizon: 0x223354, cloud: 0x243452, sun: 0xbdd4ff, fog: 0x1e2e4d, ambient: 0x8ea9e0, ground: 0x454e66, ambientI: 0.9, sunI: 0.52, exp: 1.12, night: 1 }
+  { h: 0, zenith: 0x07102c, horizon: 0x1e3058, cloud: 0x2d4370, cloudShadow: 0x152240, sun: 0xc2d8ff, fog: 0x1d305c, ambient: 0x8ea9ec, ground: 0x3b4a68, ambientI: 0.9, sunI: 0.55, exp: 1.12, night: 1 },
+  { h: 5.5, zenith: 0x2c4896, horizon: 0xffa675, cloud: 0xffd7c2, cloudShadow: 0xb884a8, sun: 0xffc688, fog: 0xd19b8a, ambient: 0xc4bce8, ground: 0x6a5b54, ambientI: 1.18, sunI: 1.95, exp: 1.05, night: 0.35 },
+  { h: 8, zenith: 0x1b7be0, horizon: 0xade8ff, cloud: 0xffffff, cloudShadow: 0x93c8ee, sun: 0xfff0c2, fog: 0xaae2fa, ambient: 0xdcf1ff, ground: 0x5d8d4c, ambientI: 1.5, sunI: 2.95, exp: 1.04, night: 0 },
+  { h: 12.5, zenith: 0x1174e0, horizon: 0x9ce2ff, cloud: 0xffffff, cloudShadow: 0x8cc2eb, sun: 0xfff4cf, fog: 0x9ad8f7, ambient: 0xdcf0ff, ground: 0x588a4a, ambientI: 1.6, sunI: 3.15, exp: 1.04, night: 0 },
+  { h: 17.8, zenith: 0x3b4d9a, horizon: 0xffa65e, cloud: 0xffe4c4, cloudShadow: 0xc27aa0, sun: 0xffd07a, fog: 0xe3a080, ambient: 0xb5c2f2, ground: 0x8c5b48, ambientI: 1.25, sunI: 3.3, exp: 1.03, night: 0.1 },
+  { h: 20, zenith: 0x162452, horizon: 0x4b4776, cloud: 0x4b4b75, cloudShadow: 0x26294b, sun: 0xd0dcff, fog: 0x333c63, ambient: 0x91a7dc, ground: 0x48506b, ambientI: 1.0, sunI: 0.85, exp: 1.09, night: 0.85 },
+  { h: 24, zenith: 0x07102c, horizon: 0x1e3058, cloud: 0x2d4370, cloudShadow: 0x152240, sun: 0xc2d8ff, fog: 0x1d305c, ambient: 0x8ea9ec, ground: 0x3b4a68, ambientI: 0.9, sunI: 0.55, exp: 1.12, night: 1 }
 ];
 
 const _cA = new THREE.Color();
 const _cB = new THREE.Color();
+const _biomeTint = new THREE.Color(0xffffff);
 function lerpHex(out, a, b, t) {
   _cA.setHex(a);
   _cB.setHex(b);
   out.copy(_cA).lerp(_cB, t);
 }
 
-// The sky is an original procedural shader. No textures, models or external assets.
+// Céu procedural original sem assets externos.
 export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
   const uniforms = {
-    zenith: {value: new THREE.Color()}, horizon: {value: new THREE.Color()},
-    cloudColor: {value: new THREE.Color()}, sunColor: {value: new THREE.Color()},
-    sunDirection: {value: new THREE.Vector3()}, night: {value: 0}
+    zenith: { value: new THREE.Color() },
+    horizon: { value: new THREE.Color() },
+    cloudColor: { value: new THREE.Color() },
+    cloudShadow: { value: new THREE.Color() },
+    sunColor: { value: new THREE.Color() },
+    sunDirection: { value: new THREE.Vector3() },
+    night: { value: 0 },
+    time: { value: 0 }
   };
   const material = new THREE.ShaderMaterial({
     vertexShader, fragmentShader, uniforms, side: THREE.BackSide,
     depthWrite: false, fog: false
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(125, 32, 20), material);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(280, 32, 20), material);
   sky.renderOrder = -1000;
   sky.frustumCulled = false;
   scene.add(sky);
 
   let currentHour = 11.5;
   let nightFactor = 0;
+  let biomeMix = 0;
+  let clock = 0;
+
+  function applyFogWithBiome() {
+    if (biomeMix > 0.001 && scene.fog?.color) {
+      scene.fog.color.lerp(_biomeTint, biomeMix * (1 - nightFactor * 0.72));
+    }
+  }
 
   function apply(name) {
     const p = Object.hasOwn(presets, name) ? presets[name] : presets.day;
@@ -121,9 +173,11 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
     uniforms.zenith.value.setHex(p.zenith);
     uniforms.horizon.value.setHex(p.horizon);
     uniforms.cloudColor.value.setHex(p.cloud);
+    uniforms.cloudShadow.value.setHex(p.cloudShadow);
     uniforms.sunColor.value.setHex(p.sun);
     uniforms.sunDirection.value.set(...p.direction).normalize();
     scene.fog.color.setHex(p.fog);
+    applyFogWithBiome();
     hemisphere.color.setHex(p.ambient);
     hemisphere.groundColor.setHex(p.ground);
     hemisphere.intensity = p.ambientIntensity;
@@ -149,8 +203,10 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
     lerpHex(uniforms.zenith.value, a.zenith, b.zenith, smooth);
     lerpHex(uniforms.horizon.value, a.horizon, b.horizon, smooth);
     lerpHex(uniforms.cloudColor.value, a.cloud, b.cloud, smooth);
+    lerpHex(uniforms.cloudShadow.value, a.cloudShadow, b.cloudShadow, smooth);
     lerpHex(uniforms.sunColor.value, a.sun, b.sun, smooth);
     lerpHex(scene.fog.color, a.fog, b.fog, smooth);
+    applyFogWithBiome();
     lerpHex(hemisphere.color, a.ambient, b.ambient, smooth);
     lerpHex(hemisphere.groundColor, a.ground, b.ground, smooth);
     sun.color.copy(uniforms.sunColor.value);
@@ -160,22 +216,35 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
     nightFactor = a.night + (b.night - a.night) * smooth;
     uniforms.night.value = nightFactor;
 
-    // Sol/lua descrevem arco suave pelo céu; durante a noite a lua ilumina do alto.
     const dayAngle = ((currentHour - 6) / 12) * Math.PI;
     const isNightArc = currentHour < 6 || currentHour > 18;
     const sx = isNightArc ? -Math.cos((currentHour / 24) * Math.PI * 2) * 0.55 : Math.cos(dayAngle) * 0.78;
-    const sy = isNightArc ? 0.52 : Math.max(0.18, Math.sin(dayAngle) * 0.85);
-    const sz = isNightArc ? -0.68 : 0.42;
+    const sy = isNightArc ? 0.52 : Math.max(0.2, Math.sin(dayAngle) * 0.85);
+    const sz = isNightArc ? -0.68 : 0.44;
     uniforms.sunDirection.value.set(sx, sy, sz).normalize();
     sun.position.copy(uniforms.sunDirection.value).multiplyScalar(42);
+  }
+
+  function setBiomeFog(hex, strength = 0.35) {
+    if (typeof hex === 'number') {
+      _biomeTint.setHex(hex);
+      biomeMix = Math.max(0, Math.min(0.65, strength));
+    } else {
+      biomeMix = 0;
+    }
   }
 
   apply('day');
   return {
     apply,
     setTimeOfDay,
+    setBiomeFog,
     get hour() { return currentHour; },
     get nightFactor() { return nightFactor; },
-    update: () => sky.position.copy(camera.position)
+    update: (dt = 0.016) => {
+      clock += Math.min(0.1, Math.max(0, dt));
+      uniforms.time.value = clock;
+      sky.position.copy(camera.position);
+    }
   };
 }

@@ -19,7 +19,7 @@ import { createEcosSettingsStore, normalizeEcosSettings } from './settings.js';
 import { createEcosSave } from './save.js';
 import { VITALS } from './logic/player.js';
 import { ENEMY_TYPES } from './logic/enemies.js';
-import { Vector3 } from 'three';
+import { CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three';
 import {
   createProgress, collectEcho, activateSymbol, addDiscovery, hasEcho,
   optionalEchoCount, ECHO_DEFS, DISCOVERY_DEFS
@@ -93,6 +93,34 @@ const weather = createWeather(scene);
 const audio = createEcosAudio();
 const cam = createEcosCamera(camera, world);
 const player = createPlayer(scene, { fantasy: true });
+const contactShadowTex = (() => {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  g.addColorStop(0, 'rgba(10,16,12,0.58)');
+  g.addColorStop(0.55, 'rgba(12,18,14,0.24)');
+  g.addColorStop(1, 'rgba(12,18,14,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new CanvasTexture(c);
+})();
+const playerContactShadowGeo = new PlaneGeometry(1.18, 1.18);
+playerContactShadowGeo.rotateX(-Math.PI / 2);
+const playerContactShadowMat = new MeshBasicMaterial({
+  map: contactShadowTex,
+  transparent: true,
+  opacity: 0.34,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -4,
+  polygonOffsetUnits: -4
+});
+const playerContactShadow = new Mesh(playerContactShadowGeo, playerContactShadowMat);
+playerContactShadow.renderOrder = 2;
+scene.add(playerContactShadow);
 const enemies = createEnemyManager(scene, world, effects, audio);
 worldApi.attachCombat?.(enemies, effects);
 const guildHall = createGuildHall(scene, world);
@@ -217,7 +245,11 @@ function applyValleyTheme(valleyId) {
   const valley = getValley(valleyId);
   currentValleyId = valley.id;
   guildHall.setValley(valley.id);
+  const biome = worldApi.setValley?.(valley.id);
+  if (biome?.fogTint) atmosphere.setBiomeFog?.(biome.fogTint, biome.fogMix ?? 0.2);
   worldApi.setTint?.(valley.groundColor);
+  maps.setValley?.(valley.id);
+  maps.drawMini(pc.pos, cam.yaw, { force: true });
   allies.setValleyBonus(valley);
   return valley;
 }
@@ -1494,7 +1526,7 @@ function step(dt) {
   sunOffset.copy(sun.position);
   worldApi.setNight?.(atmosphere.nightFactor);
   if (mode === 'playing') {
-    guildHall.update(dt);
+    guildHall.update(dt, pc.pos);
     if (dialogOpen) {
       worldApi.update(0, pc.pos);
       effects.update(0);
@@ -1538,9 +1570,21 @@ const _lastSunOffset = new Vector3();
 
 function syncSun(forceShadow = false) {
   const shadowsOn = graphics.current?.shadows === true;
-  const tx = camera.position.x;
-  const tz = camera.position.z;
-  const ty = world.ground.heightAt(tx, tz);
+  const tx = pc.x;
+  const tz = pc.z;
+  const ty = pc.groundY;
+  // Sombra de contato leve sob os pés da personagem para ancoragem suave em qualquer qualidade gráfica.
+  if (playerContactShadow) {
+    const airH = Math.max(0, player.avatar.position.y - ty);
+    const hideShadow = pc.swimming || mode === 'menu' || mode === 'loading';
+    playerContactShadow.visible = !hideShadow;
+    if (!hideShadow) {
+      playerContactShadow.position.set(tx, ty + 0.028, tz);
+      const sc = Math.max(0.52, 1 - airH * 0.14);
+      playerContactShadow.scale.set(sc, 1, sc);
+      playerContactShadowMat.opacity = Math.max(0.08, (shadowsOn ? 0.28 : 0.44) * Math.max(0.25, 1 - airH * 0.22));
+    }
+  }
   if (shadowsOn) {
     const shadowSize = Math.max(256, sun.shadow.mapSize.x || 1024);
     const frustumW = sun.shadow.camera.right - sun.shadow.camera.left;
@@ -1555,22 +1599,17 @@ function syncSun(forceShadow = false) {
     const u = Math.round(_sunTargetNext.dot(_sunRight) / texel) * texel;
     const v = Math.round(_sunTargetNext.dot(_sunUp) / texel) * texel;
     const d = _sunTargetNext.dot(_sunDir);
-    _sunTargetNext.set(0, 0, 0)
+    sun.target.position.set(0, 0, 0)
       .addScaledVector(_sunRight, u)
       .addScaledVector(_sunUp, v)
       .addScaledVector(_sunDir, d);
-
-    const moveThresh = Math.max(texel, 0.5);
-    const targetMoved = _sunTargetNext.distanceToSquared(sun.target.position) > moveThresh * moveThresh;
-    const offsetMoved = _lastSunOffset.distanceToSquared(sunOffset) > 0.08;
-    if (forceShadow || sunShadowDirty || targetMoved || offsetMoved) {
-      sun.target.position.copy(_sunTargetNext);
-      _lastSunOffset.copy(sunOffset);
-      sun.shadow.needsUpdate = true;
-      sunShadowDirty = false;
-    }
+    // Atualiza a sombra em todo quadro ativo (nunca congela nem salta!).
+    sun.shadow.needsUpdate = true;
+    _lastSunOffset.copy(sunOffset);
+    sunShadowDirty = false;
   } else {
     sun.target.position.set(tx, ty, tz);
+    if (forceShadow) sunShadowDirty = false;
   }
   // Sempre mantém o sol relativo ao alvo em TODOS os quadros (evita salto de iluminação).
   sun.position.copy(sun.target.position).add(sunOffset);
@@ -1587,7 +1626,7 @@ function frame(now) {
   if (mode === 'menu' || mode === 'loading') {
     return;
   }
-  atmosphere.update();
+  atmosphere.update(dt);
   // Pausa, mapa e diálogo não mudam a cena: mantém o último quadro no canvas
   // sem gastar GPU. Um resize ou troca de qualidade força um novo desenho.
   const frozen = mode === 'paused' || mode === 'map' || (mode === 'playing' && dialogOpen);
